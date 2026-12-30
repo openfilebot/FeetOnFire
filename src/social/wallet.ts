@@ -4,7 +4,7 @@ import { WagmiAdapter } from '@reown/appkit-adapter-wagmi';
 import { createAppKit } from '@reown/appkit';
 import { arbitrum, arbitrumSepolia, base, baseSepolia, mainnet, optimism, optimismSepolia, sepolia } from '@reown/appkit/networks';
 import type { AppKitNetwork } from '@reown/appkit/networks';
-import { connect, disconnect, getConnection, signTypedData, switchChain, watchConnection, type Config } from '@wagmi/core';
+import { connect, disconnect, getConnection, getConnections, reconnect, signTypedData, switchChain, switchConnection, watchConnection, type Config } from '@wagmi/core';
 import { baseAccount } from '@wagmi/connectors/baseAccount';
 import { coinbaseWallet } from '@wagmi/connectors/coinbaseWallet';
 import type { SocialConfig } from './config.ts';
@@ -80,6 +80,9 @@ async function ensure(config: SocialConfig): Promise<WalletState> {
           for (const listener of listeners) listener(address);
         },
       });
+      // Bring back a wallet authorized on an earlier visit; the watcher above
+      // reports it when it arrives, so nothing waits on this.
+      if (!state.bridge) void reconnect(wagmiConfig).catch(() => undefined);
       return state;
     })();
   }
@@ -109,6 +112,79 @@ export async function connectWallet(config: SocialConfig): Promise<string | unde
     await new Promise((r) => setTimeout(r, 100));
   }
   return undefined;
+}
+
+export interface BrowserWallet {
+  id: string;
+  name: string;
+  icon?: string;
+}
+
+export interface WalletOptions {
+  /** Inside Haven OS the desktop's shared wallet is the only choice. */
+  embedded: boolean;
+  /** Wallet extensions in this browser (EIP-6963). */
+  browser: BrowserWallet[];
+  /** A WalletConnect project id is set, so desktop apps and phones can pair. */
+  walletConnect: boolean;
+}
+
+export async function walletOptions(config: SocialConfig): Promise<WalletOptions> {
+  const state = await ensure(config);
+  const injected = state.wagmiConfig.connectors.filter((c) => c.type === 'injected');
+  // The generic "injected" entry duplicates the named ones; it only matters when
+  // a wallet does not announce itself.
+  const named = injected.filter((c) => c.id !== 'injected');
+  const legacy = !named.length && 'ethereum' in window ? injected : [];
+  return {
+    embedded: Boolean(state.bridge?.connectedToHost),
+    browser: (named.length ? named : legacy).map((c) => ({ id: c.id, name: c.id === 'injected' ? 'Browser wallet' : c.name, icon: c.icon })),
+    walletConnect: Boolean(config.walletConnectProjectId),
+  };
+}
+
+export async function connectBrowserWallet(config: SocialConfig, id: string): Promise<void> {
+  const state = await ensure(config);
+  const connector = state.wagmiConfig.connectors.find((c) => c.id === id);
+  if (!connector) throw new Error('that wallet is no longer available in this browser');
+  // A wallet that was authorized earlier may have reconnected on its own.
+  if (getConnections(state.wagmiConfig).some((c) => c.connector.uid === connector.uid)) await switchConnection(state.wagmiConfig, { connector });
+  else await connect(state.wagmiConfig, { connector });
+}
+
+/**
+ * Pairs with a wallet app installed on this computer. `onUri` receives the
+ * WalletConnect `wc:` link, which the operating system hands to the app; the
+ * returned promise settles once the wallet approves or rejects.
+ */
+export async function connectWalletApp(config: SocialConfig, onUri: (uri: string) => void): Promise<void> {
+  if (!config.walletConnectProjectId) throw new Error('VITE_DANCE_WALLETCONNECT_PROJECT_ID is not configured');
+  const state = await ensure(config);
+  await state.modal?.ready();
+  // AppKit registers its connector after the relay client has started.
+  let connector = state.wagmiConfig.connectors.find((c) => c.id === 'walletConnect');
+  for (let i = 0; !connector && i < 100; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    connector = state.wagmiConfig.connectors.find((c) => c.id === 'walletConnect');
+  }
+  if (!connector) throw new Error('WalletConnect could not start; check your connection and try again');
+  const onMessage = (message: { type: string; data?: unknown }) => {
+    if (message.type === 'display_uri' && typeof message.data === 'string') onUri(message.data);
+  };
+  connector.emitter.on('message', onMessage);
+  try {
+    await connect(state.wagmiConfig, { connector });
+  } finally {
+    connector.emitter.off('message', onMessage);
+  }
+}
+
+/** Drops a pairing that is still waiting for the wallet. */
+export async function cancelWalletApp(config: SocialConfig): Promise<void> {
+  const state = await ensure(config);
+  const connector = state.wagmiConfig.connectors.find((c) => c.id === 'walletConnect');
+  const provider = (await connector?.getProvider()) as { abortPairingAttempt?: () => void } | undefined;
+  provider?.abortPairingAttempt?.();
 }
 
 export async function disconnectWallet(config: SocialConfig): Promise<void> {

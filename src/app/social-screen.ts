@@ -28,6 +28,44 @@ export function socialScreen(onClose: () => void, onImported: (added: number) =>
   const list = h('div', { class: 'social-list' });
   const status = h('p', { class: 'notice', role: 'status' });
 
+  // The operating system passes a wc: link to whichever wallet app registered
+  // for it. With none installed nothing happens, so the copy button stays up.
+  function openInWalletApp(uri: string): void {
+    if (!closed) window.location.assign(uri);
+  }
+
+  function chooserPanel(chooser: NonNullable<SocialSnapshot['chooser']>): HTMLElement {
+    const { waiting } = chooser;
+    const cancel = h('button', { class: 'ghost', onclick: () => catalog?.closeChooser() }, 'Cancel');
+    if (waiting) {
+      const uri = waiting.uri;
+      return h('section', { class: 'wallet-chooser', 'aria-label': 'Connect a wallet' },
+        h('strong', {}, `Waiting for ${waiting.name}…`),
+        h('p', { class: 'notice' }, 'Approve the connection in your wallet. It opens in its own window.'),
+        h('div', { class: 'wallet-choices' },
+          uri ? h('button', { class: 'primary', onclick: () => openInWalletApp(uri) }, 'Open wallet app') : null,
+          uri ? h('button', { onclick: () => void catalog?.copyLink() }, waiting.copied ? 'Link copied' : 'Copy the connection link instead') : null,
+          cancel,
+        ),
+        uri ? h('p', { class: 'notice' }, 'Nothing opened? Copy the link and paste it into your wallet app’s WalletConnect box.') : null,
+      );
+    }
+    return h('section', { class: 'wallet-chooser', 'aria-label': 'Connect a wallet' },
+      h('strong', {}, 'Connect a wallet'),
+      h('div', { class: 'wallet-choices' },
+        chooser.browser.map((wallet) =>
+          h('button', { onclick: () => void catalog?.connectBrowser(wallet.id, wallet.name) },
+            wallet.icon ? h('img', { src: wallet.icon.trim(), alt: '' }) : null,
+            `${wallet.name} (this browser)`),
+        ),
+        chooser.walletConnect ? h('button', { onclick: () => void catalog?.connectApp(openInWalletApp) }, 'Wallet app on this computer') : null,
+        chooser.walletConnect ? h('button', { onclick: () => void catalog?.connectPhone() }, 'Phone (QR code)') : null,
+        cancel,
+      ),
+      !chooser.browser.length && !chooser.walletConnect ? h('p', { class: 'notice' }, 'No wallet extension found, and this build has no WalletConnect project id.') : null,
+    );
+  }
+
   function render(): void {
     // Preserve keyboard focus across rebuilds: progress emits re-render
     // several times a second during downloads, and replacing the focused
@@ -49,6 +87,7 @@ export function socialScreen(onClose: () => void, onImported: (added: number) =>
     const rows: HTMLElement[] = [];
     if (snapshot.error) rows.push(h('p', { class: 'notice error' }, `Could not load packs: ${snapshot.error}`));
     if (snapshot.walletError) rows.push(h('p', { class: 'notice error' }, `Wallet problem: ${snapshot.walletError}`));
+    if (snapshot.chooser) rows.push(chooserPanel(snapshot.chooser));
     if (snapshot.packs.length === 0 && !snapshot.loading) rows.push(h('p', { class: 'notice' }, 'No shared packs found yet. Song packs people share on this desktop will appear here.'));
     const targetPack = targetKey ? snapshot.packs.find((p) => p.id.toLowerCase() === targetKey) : undefined;
     if (targetKey) {
@@ -106,6 +145,7 @@ export function socialScreen(onClose: () => void, onImported: (added: number) =>
     title: 'FeetOnFire — Shared Packs',
     close() {
       closed = true;
+      catalog?.closeChooser();
     },
   };
 }

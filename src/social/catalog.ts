@@ -1,6 +1,7 @@
 // Social catalog boundary: lazy-loads feed, wallet, entitlement, and media code.
 
 import { socialConfig, type SocialConfig } from './config.ts';
+import type { WalletOptions } from './wallet.ts';
 import { packAccess, type DancePack, type GateResult, type PackAccess } from './protocol.ts';
 
 export interface SocialPack extends DancePack {
@@ -15,6 +16,13 @@ export interface SocialSnapshot {
   loading: boolean;
   error?: string;
   walletError?: string;
+  /** Present while the "Connect a wallet" choices are on screen. */
+  chooser?: WalletChooser;
+}
+
+export interface WalletChooser extends WalletOptions {
+  /** Set while a wallet has been asked and has not answered yet. */
+  waiting?: { name: string; uri?: string; copied?: boolean };
 }
 
 type Listener = (snapshot: SocialSnapshot) => void;
@@ -36,6 +44,20 @@ export function createSocialCatalog(onUpdate: Listener, config: SocialConfig = s
   // newer snapshot or clear its loading state.
   let refreshSeq = 0;
 
+  // A saved wallet session can come back after the first read of it.
+  let watching = false;
+  async function watchWallet(): Promise<void> {
+    if (watching) return;
+    watching = true;
+    const { onWalletChange, walletStatus } = await import('./wallet.ts');
+    const changed = (address: string | undefined) => {
+      if (address !== snapshot.walletAddress) void refresh();
+    };
+    onWalletChange(config, changed);
+    // It may have arrived between the last read and the listener.
+    changed(await walletStatus(config));
+  }
+
   async function refresh(): Promise<void> {
     const seq = ++refreshSeq;
     const isCurrent = () => seq === refreshSeq;
@@ -56,21 +78,95 @@ export function createSocialCatalog(onUpdate: Listener, config: SocialConfig = s
         walletAddress,
         packs: packs.map((pack) => ({ ...pack, access: packAccess(pack, walletAddress, balances), importState: previous.get(pack.id)?.importState ?? 'idle', progress: previous.get(pack.id)?.progress })),
       });
+      void watchWallet();
     } catch (error) {
       if (!isCurrent()) return;
       set({ loading: false, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
+  // Sequence guard: a cancelled or superseded attempt must stay silent.
+  let attemptSeq = 0;
+
+  const message = (error: unknown) => (error instanceof Error ? error.message.split('\n')[0]! : String(error));
+  const setChooser = (patch: Partial<WalletChooser>) => {
+    if (snapshot.chooser) set({ chooser: { ...snapshot.chooser, ...patch } });
+  };
+
+  /** Opens the wallet choices (inside Haven OS, asks the desktop directly). */
   async function connect(): Promise<void> {
     try {
-      const { connectWallet } = await import('./wallet.ts');
+      const wallet = await import('./wallet.ts');
       set({ walletError: undefined });
+      const options = await wallet.walletOptions(config);
+      if (!options.embedded) {
+        set({ chooser: options });
+        return;
+      }
+      await wallet.connectWallet(config);
+      await refresh();
+    } catch (error) {
+      set({ walletError: message(error) });
+    }
+  }
+
+  async function attempt(name: string, run: (wallet: typeof import('./wallet.ts'), isCurrent: () => boolean) => Promise<unknown>): Promise<void> {
+    const seq = ++attemptSeq;
+    const isCurrent = () => seq === attemptSeq;
+    set({ walletError: undefined });
+    setChooser({ waiting: { name } });
+    try {
+      await run(await import('./wallet.ts'), isCurrent);
+      if (!isCurrent()) return;
+      set({ chooser: undefined });
+      await refresh();
+    } catch (error) {
+      if (!isCurrent()) return;
+      setChooser({ waiting: undefined });
+      set({ walletError: message(error) });
+    }
+  }
+
+  const connectBrowser = (id: string, name: string) => attempt(name, (wallet) => wallet.connectBrowserWallet(config, id));
+
+  /** `open` is handed the `wc:` link as soon as the relay issues it. */
+  const connectApp = (open: (uri: string) => void) =>
+    attempt('your wallet app', (wallet, isCurrent) =>
+      wallet.connectWalletApp(config, (uri) => {
+        if (!isCurrent()) return;
+        setChooser({ waiting: { name: 'your wallet app', uri } });
+        open(uri);
+      }),
+    );
+
+  /** The WalletConnect pop-up: QR code for a phone, plus its full wallet list. */
+  async function connectPhone(): Promise<void> {
+    closeChooser();
+    try {
+      const { connectWallet } = await import('./wallet.ts');
       await connectWallet(config);
       await refresh();
     } catch (error) {
-      set({ walletError: error instanceof Error ? error.message : String(error) });
+      set({ walletError: message(error) });
     }
+  }
+
+  async function copyLink(): Promise<void> {
+    const waiting = snapshot.chooser?.waiting;
+    if (!waiting?.uri) return;
+    try {
+      await navigator.clipboard.writeText(waiting.uri);
+      setChooser({ waiting: { ...waiting, copied: true } });
+    } catch {
+      set({ walletError: 'the browser would not copy the link' });
+    }
+  }
+
+  function closeChooser(): void {
+    const pairing = snapshot.chooser?.waiting?.name === 'your wallet app';
+    attemptSeq++;
+    set({ chooser: undefined, walletError: undefined });
+    if (pairing) void import('./wallet.ts').then(({ cancelWalletApp }) => cancelWalletApp(config)).catch(() => undefined);
   }
 
   async function disconnect(): Promise<void> {
@@ -132,5 +228,5 @@ export function createSocialCatalog(onUpdate: Listener, config: SocialConfig = s
     }
   }
 
-  return { getSnapshot: () => snapshot, subscribe: (listener: Listener) => { listeners.add(listener); listener(snapshot); return () => listeners.delete(listener); }, refresh, connect, disconnect, download };
+  return { getSnapshot: () => snapshot, subscribe: (listener: Listener) => { listeners.add(listener); listener(snapshot); return () => listeners.delete(listener); }, refresh, connect, connectBrowser, connectApp, connectPhone, copyLink, closeChooser, disconnect, download };
 }

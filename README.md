@@ -31,6 +31,9 @@ epoch unlock. Local folder/zip import is in Settings.
 
 Copy `.env.example` to `.env` for WalletConnect/Arkiv/AOL endpoints; without a project id the
 wallet button explains that social gating is not configured, while clear samples still work.
+**Connect wallet** offers three routes: a wallet extension in this browser, a wallet app on
+this computer (opens its `wc:` link, with a copy-the-link fallback), or a phone by QR code.
+The last two need the WalletConnect project id.
 Songs and scores stay in the browser's own storage on this machine.
 
 ## Deploy (PinMe)
