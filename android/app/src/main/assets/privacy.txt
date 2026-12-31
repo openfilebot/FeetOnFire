@@ -1,0 +1,13 @@
+FeetOnFire does not request microphone access, display ads or send gameplay analytics. Touch and controller input are processed on this device.
+
+On this device
+Songs you import are copied to the app's private storage. Local scores, favorites, play counts, practice history, preferences and wallet state are stored outside backups. A previously opened sealed pack is saved as a decrypted ZIP in a private wallet folder; it is not separately encrypted. Keys are protected by Android Keystore. The encrypted download is released after the ZIP is committed.
+
+What is sent, and to whom
+Without a wallet: the game asks a public index what has been published for it, and fetches what you open from storage providers and public gateways, and may ask a public content router who has it.
+With a wallet: your account's public address is also sent to public servers of the networks concerned, to read whether it holds what a song or an item asks for. When you open something sealed, your address and a signature you give in your wallet are sent to the unlock service. Messages to your wallet go through a relay, which cannot read them.
+All of these can see your device's internet address, as every server can. They are run by others and have their own rules. All connections are encrypted.
+The game asks your wallet only for its address and for signatures that open sealed content. It cannot ask for payments.
+
+Your choices
+Remove an imported pack on its song page. Disconnect under Shared packs to remove that wallet's decrypted packs, keys and saved ownership checks. Public files and encrypted downloads may remain cached. Clearing app storage removes all local data.

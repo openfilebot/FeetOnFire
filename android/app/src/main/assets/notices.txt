@@ -1,0 +1,13 @@
+FeetOnFire
+
+Chart timing, scoring and life follow the FeetOnFire dance engine. The bundled song is Goin' Under by NegaRen, charted by Fraxtil. See the accompanying demo credits. Library, wallet and model support are adapted from FingersOnFire.
+
+Kotlin
+The game is written in Kotlin and includes its standard library, copyright JetBrains s.r.o. and Kotlin contributors, under the Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+Libraries
+The app includes foc-cache by Haven, and with it OkHttp and Okio by Square, kotlinx.coroutines and kotlinx.serialization by JetBrains, and AndroidX libraries by Google, all under the Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+It is built with desugar_jdk_libs, under the GNU General Public License 2.0 with the Classpath Exception.
+
+The library that opens sealed content is built from Haven's haven_vetkeys, with ic-vetkeys by DFINITY and other Rust libraries, each under its own licence.
+
