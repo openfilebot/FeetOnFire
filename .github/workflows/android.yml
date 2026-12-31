@@ -1,0 +1,261 @@
+name: android
+
+# Android counterpart of ci.yml/deploy.yml (which ship the web game to PinMe).
+# Mirrors the release workflow of openfilebot/FingersOnFire; see RELEASING.md.
+
+on:
+  push:
+    branches: [main]
+    paths: [android/**, .github/workflows/android.yml]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+    paths: [android/**, .github/workflows/android.yml]
+  workflow_dispatch:
+    inputs:
+      android_only:
+        description: "Android-only change (web CI/deploy unaffected)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout foc-local-first-android (foc-cache AAR)
+        uses: actions/checkout@v4
+        with:
+          repository: openfilebot/foc-local-first-android
+          path: _deps/foc-local-first-android
+
+      # The source of libhaven_vetkeys.so, which opens sealed content.
+      - name: Checkout googlebook-openfilebot (vetkeys)
+        uses: actions/checkout@v4
+        with:
+          repository: openfilebot/googlebook-openfilebot
+          path: _deps/googlebook-openfilebot
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      # Every key is optional: with none set the app still builds.
+      - name: Write local.properties
+        env:
+          WALLET_PROJECT_ID: ${{ secrets.VITE_DANCE_WALLETCONNECT_PROJECT_ID }}
+          ARKIV_API_KEY: ${{ secrets.VITE_DANCE_ARKIV_API_KEY }}
+        run: |
+          {
+            echo "sdk.dir=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+            echo "wallet.projectId=${WALLET_PROJECT_ID}"
+            echo "index.url=https://rpc.rabdi.db-chain.testnet.arkiv.network"
+            echo "index.apiKey=${ARKIV_API_KEY}"
+            echo "unlock.canister=3gzy3-kaaaa-aaaan-q6y6q-cai"
+          } > android/app/local.properties
+          sed -E 's/^(wallet\.projectId|index\.apiKey)=.+$/\1=<set>/' android/app/local.properties
+          if [ -z "${WALLET_PROJECT_ID}" ]; then
+            echo "::warning::VITE_DANCE_WALLETCONNECT_PROJECT_ID is not set. The app builds, but no wallet can connect."
+          fi
+
+      - name: Install the Android platform and NDK
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: _deps/googlebook-openfilebot/core-haven-aol/src/main/rust/haven_vetkeys
+
+      - name: VetKeys host tests
+        working-directory: _deps/googlebook-openfilebot/core-haven-aol/src/main/rust/haven_vetkeys
+        run: cargo test
+
+      # android/tools/vetkeys.sh builds libhaven_vetkeys.so for arm64-v8a + x86_64.
+      - name: Build vetkeys native libraries
+        env:
+          VETKEYS_DIR: ${{ github.workspace }}/_deps/googlebook-openfilebot/core-haven-aol/src/main/rust/haven_vetkeys
+        run: bash android/tools/vetkeys.sh
+
+      # :app consumes foc-cache as a local AAR file (-PfocDir), built like tools/build.sh does locally.
+      - name: Build foc-cache AAR
+        working-directory: _deps/foc-local-first-android
+        run: |
+          chmod +x gradlew
+          echo "sdk.dir=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" > local.properties
+          echo "org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8" >> gradle.properties
+          ./gradlew :foc-cache:assembleRelease -x signMavenPublication --no-daemon --console=plain
+
+      - name: Core checks and unit tests
+        working-directory: android
+        run: |
+          ./gradlew check --continue --stacktrace --console=plain
+          ./gradlew -p app -PfocDir=$GITHUB_WORKSPACE/_deps/foc-local-first-android testDebugUnitTest --stacktrace --console=plain
+
+      # versionCode is the run number (monotonic); versionName follows v1.0.N-<sha> (see RELEASING.md).
+      - name: Determine APK version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v1.0.* ]]; then
+            N=$(echo "${GITHUB_REF_NAME}" | sed -E 's/^v1\.0\.([0-9]+).*/\1/')
+            echo "name=1.0.${N}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=1.0.0-dev.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      # Real release signing only when the owner has added the keystore secrets
+      # (see RELEASING.md). Absent secrets: no-op, :app debug-signs the release build.
+      - name: Decode release keystore (if provided)
+        env:
+          FEET_KEYSTORE_B64: ${{ secrets.FEET_KEYSTORE_BASE64 }}
+          FEET_KEYSTORE_PASSWORD: ${{ secrets.FEET_KEYSTORE_PASSWORD }}
+          FEET_KEY_PASSWORD: ${{ secrets.FEET_KEY_PASSWORD }}
+          FEET_KEY_ALIAS: ${{ secrets.FEET_KEY_ALIAS }}
+        run: |
+          if [ -n "$FEET_KEYSTORE_B64" ]; then
+            echo "$FEET_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "FEET_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "FEET_KEYSTORE_PASSWORD=$FEET_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "FEET_KEY_PASSWORD=$FEET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "FEET_KEY_ALIAS=$FEET_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "Release keystore decoded — release builds will be properly signed."
+          else
+            echo "No FEET_KEYSTORE_BASE64 secret — release builds use the debug-signing fallback."
+          fi
+
+      # Each build stages its APK into release-apks/ at once: a later -Pabi
+      # invocation replaces (not adds to) the apk/<buildType> output dir.
+      - name: Build the debug APK
+        working-directory: android
+        run: |
+          ./gradlew -p app -PfocDir=$GITHUB_WORKSPACE/_deps/foc-local-first-android assembleDebug -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }} --stacktrace
+          mkdir -p "$GITHUB_WORKSPACE/release-apks" && cp app/build/outputs/apk/debug/feetonfire-app-debug.apk "$GITHUB_WORKSPACE/release-apks/"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: release-apks/feetonfire-app-debug.apk
+          if-no-files-found: error
+
+      - name: Build the universal release APK
+        working-directory: android
+        run: |
+          ./gradlew -p app -PfocDir=$GITHUB_WORKSPACE/_deps/foc-local-first-android assembleRelease -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }} --stacktrace
+          cp app/build/outputs/apk/release/feetonfire-app-release.apk "$GITHUB_WORKSPACE/release-apks/"
+
+      - name: Upload the release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release
+          path: release-apks/feetonfire-app-release.apk
+          if-no-files-found: error
+
+      - name: Build the arm64 release APK
+        working-directory: android
+        run: |
+          ./gradlew -p app -PfocDir=$GITHUB_WORKSPACE/_deps/foc-local-first-android assembleRelease -Pabi=arm64-v8a -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }} --stacktrace
+          cp app/build/outputs/apk/release/feetonfire-app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/release-apks/"
+
+      - name: Upload the arm64 release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-arm64
+          path: release-apks/feetonfire-app-arm64-v8a-release.apk
+          if-no-files-found: error
+
+      - name: Build the x86_64 release APK
+        working-directory: android
+        run: |
+          ./gradlew -p app -PfocDir=$GITHUB_WORKSPACE/_deps/foc-local-first-android assembleRelease -Pabi=x86_64 -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }} --stacktrace
+          cp app/build/outputs/apk/release/feetonfire-app-x86_64-release.apk "$GITHUB_WORKSPACE/release-apks/"
+
+      - name: Upload the x86_64 release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-x86_64
+          path: release-apks/feetonfire-app-x86_64-release.apk
+          if-no-files-found: error
+
+  # Tag pushes only: the APKs built above are published as a GitHub Release asset.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download the APK
+        uses: actions/download-artifact@v4
+        with:
+          name: app-debug
+          path: apks
+
+      - name: Download the release APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: app-release
+          path: apks
+
+      - name: Download the arm64 release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: app-release-arm64
+          path: apks
+
+      - name: Download the x86_64 release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: app-release-x86_64
+          path: apks
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "APKs built by GitHub Actions: universal + arm64-v8a + x86_64 release (R8-minified), plus the universal debug fallback."
+            echo
+            for APK in apks/*.apk; do
+              echo "- \`$(basename "$APK")\` sha256 \`$(sha256sum "$APK" | cut -d' ' -f1)\`"
+            done
+          } > release-notes.md
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" apks/*.apk --clobber
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md apks/*.apk
+          fi
