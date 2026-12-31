@@ -102,7 +102,10 @@ jobs:
       - name: Build vetkeys native libraries
         env:
           VETKEYS_DIR: ${{ github.workspace }}/_deps/googlebook-openfilebot/core-haven-aol/src/main/rust/haven_vetkeys
-        run: bash android/tools/vetkeys.sh
+        # vetkeys.sh wants clang/llvm-ar on PATH (TARGET_AR is empty without them on a bare runner).
+        run: |
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          bash android/tools/vetkeys.sh
 
       # :app consumes foc-cache as a local AAR file (-PfocDir), built like tools/build.sh does locally.
       - name: Build foc-cache AAR
