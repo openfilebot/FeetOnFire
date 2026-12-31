@@ -22,6 +22,46 @@ class MainActivity : Activity() {
     internal val files by lazy { Tracks(this) }
     internal val tracks = linkedMapOf<String,Track>()
     internal val gear = mutableMapOf<String,Bitmap>()
+    internal val cabinet by lazy { Cabinet(this) }
+    internal var arcade = false
+    internal fun showCabinet() {
+        generation++; panel=null; axes.fill(false); bind=-1
+        preview?.release(); preview=null
+        active?.release(); active=null
+        arcade=true
+        back={ cabinet.cancel() }
+        setContentView(cabinet)
+        window.insetsController?.hide(WindowInsets.Type.systemBars())
+        panel={ lane,down -> cabinet.step(lane,down) }
+        cabinet.requestFocus()
+    }
+    internal fun sample(track:Track, key:Int, music:Boolean) {
+        worker.execute {
+            if (cabinet.request!=key) return@execute
+            if (!music) {
+                val img=track.art()
+                runOnUiThread { if (arcade && cabinet.request==key) cabinet.jacket=img }
+            } else {
+                val audio=runCatching { player(track.audio()) }.getOrNull() ?: return@execute
+                runOnUiThread {
+                    if (!visible || !arcade || cabinet.request!=key || isDestroyed) audio.release()
+                    else {
+                        stopSample()
+                        preview=audio
+                        val v=num("Volume",90)/130f
+                        audio.setVolume(v,v)
+                        val start=(track.song.sample*1000).toInt().coerceIn(0,max(0,audio.duration-1000))
+                        audio.seekTo(start); audio.start()
+                        if(cabinet.screen==Cabinet.Screen.TITLE){
+                            cabinet.demoAt=cabinet.now;cabinet.demoStart=start/1000.0
+                        }
+                        cabinet.postDelayed({ if(preview===audio) stopSample() },15000)
+                    }
+                }
+            }
+        }
+    }
+    internal fun stopSample(){ preview?.release(); preview=null }
     private val worker = Executors.newSingleThreadExecutor()
     private var generation = 0
     private var preview: MediaPlayer? = null
@@ -29,7 +69,7 @@ class MainActivity : Activity() {
     private var paused: AlertDialog? = null
     private var back: () -> Unit = { finish() }
     private var visible = false
-    private var learning = false // The first human run verifies all four lanes.
+    internal var learning = false // The first human run verifies all four lanes.
     private var bind = -1
     private var search = ""
     internal val cyan = 0xff68ebff.toInt()
@@ -75,6 +115,7 @@ class MainActivity : Activity() {
     }
     internal fun LinearLayout.row(block: LinearLayout.() -> Unit) { addView(box(true).apply(block)) }
     internal fun page(title: String, up: (() -> Unit)? = { home() }): LinearLayout {
+        if(arcade){ cabinet.leave(); arcade=false }
         generation++
         panel = null
         axes.fill(false)
@@ -118,13 +159,13 @@ class MainActivity : Activity() {
         window.setDecorFitsSystemWindows(false)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
         load("FeetOnFire",{ finish() },{ library.restore(); (listOf(files.demo()) + files.local()) to savedPacks() }) { (all,saved) ->
-            all.forEach { tracks[it.id] = it }; replaceRemote(saved); home()
+            all.forEach { tracks[it.id] = it }; replaceRemote(saved); cabinet.open()
         }
     }
     internal fun home() {
-        val root = page("FeetOnFire",null)
+        val root = page("Library",{ cabinet.open(Cabinet.Screen.MODE) })
         root.apply {
-            line("DANCE   /   LIBRARY",14,cyan)
+            action("Song wheel",true) { cabinet.open(Cabinet.Screen.WHEEL) }
             row {
                 action("Shared packs") { shared() }
                 action("Import") {
@@ -200,24 +241,44 @@ class MainActivity : Activity() {
     private fun checkedPad(ready: () -> Unit) {
         if (learning) ready() else padCheck { learning = true; ready() }
     }
-    private fun play(t: Track,c: Chart, section: Int? = null, speed: Int = 100, watch: Boolean = false) {
+    internal fun play(t: Track,c: Chart, section: Int? = null, speed: Int = 100, watch: Boolean = false, cabinetRun:Boolean=false) {
         if (!learning && !watch) { padCheck { learning = true; play(t,c,section,speed,watch) }; return }
         val options = Options(flag("Reverse"),num("Timing",0),num("Visual lead",0),num("Scroll",200),
             num("Background",30),num("Volume",90),flag("No fail") || section != null,watch,!flag("Hide pad"))
         val run = Run(if (section == null) c.steps else c.sections.getValue(section),watch,options.noFail)
-        val again = { play(t,c,section,speed,watch) }
-        val exit = { chartPage(t,c) }
+        val again = { play(t,c,section,speed,watch,cabinetRun) }
+        val exit = { if(cabinetRun) cabinet.open(Cabinet.Screen.WHEEL) else chartPage(t,c) }
         var art: Bitmap? = null
-        load("Loading "+t.song.title,exit,{ art = t.art(); player(t.audio()) }) { p ->
-            if (!visible) { p.release(); exit(); return@load }
+        fun begin(p:MediaPlayer){
+            if (!visible) { p.release(); exit(); return }
+            if (arcade){cabinet.leave();arcade=false;panel=null;axes.fill(false)}
+            active?.release();active=null
             if (!watch && section == null) prefs.edit().putInt("plays:"+t.id,plays(t)+1).apply()
             val floor = Floor(this,run,p,options,speed/100f,section != null,art,gear,{ pause(again,exit) },
-                { results(t,c,run,section,speed,again) })
+                { if(cabinetRun) cabinet.evaluate(t,c,run,section,speed) else results(t,c,run,section,speed,again) },t.song.title,c.name+" / "+c.meter)
             active = floor
             back = { pause(again,exit) }
             setContentView(floor)
             window.insetsController?.hide(WindowInsets.Type.systemBars())
             floor.requestFocus(); floor.resumeGame()
+        }
+        if(!cabinetRun || !arcade){
+            load("Loading "+t.song.title,exit,{ art=t.art();player(t.audio()) },::begin)
+            return
+        }
+        val token=cabinet.request
+        worker.execute {
+            if(token!=cabinet.request)return@execute
+            val made=runCatching { art=cabinet.jacket ?: t.art();player(t.audio()) }
+            runOnUiThread {
+                if(token!=cabinet.request || !arcade || !visible || isDestroyed)made.getOrNull()?.release()
+                else made.fold({ p ->
+                    val delay=(2300L-cabinet.age).coerceAtLeast(0)
+                    android.os.Handler(mainLooper).postDelayed({
+                        if(token==cabinet.request && arcade && visible && !isDestroyed) begin(p) else p.release()
+                    },delay)
+                },{ cabinet.errorMessage=it.message ?: "Unable to load song. Go back and try again." })
+            }
         }
     }
     private fun pause(again: () -> Unit,exit: () -> Unit) {
@@ -259,12 +320,13 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (e.keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e)
         if (bind >= 0 && e.action == KeyEvent.ACTION_DOWN) {
-            if ((0..3).any { it != bind && num("key"+it,defaults[it]) == e.keyCode }) note("Already mapped")
+            if ((0..5).any { it != bind && num("key"+it,defaults[it]) == e.keyCode }) note("Already mapped")
             else prefs.edit().putInt("key"+bind,e.keyCode).apply()
             bind = -1; settings(); return true
         }
+        if (arcade && cabinet.button(e)) return true
         if (paused == null && (active != null || panel != null)) {
-            if (e.keyCode == KeyEvent.KEYCODE_ESCAPE || e.keyCode == KeyEvent.KEYCODE_BUTTON_START) {
+            if (!arcade && (e.keyCode == KeyEvent.KEYCODE_ESCAPE || e.keyCode == num("key4",defaults[4]))) {
                 if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) back()
                 return true
             }
@@ -280,7 +342,7 @@ class MainActivity : Activity() {
         }
         return super.dispatchKeyEvent(e)
     }
-    internal val defaults = intArrayOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_RIGHT)
+    internal val defaults = intArrayOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_BUTTON_START,KeyEvent.KEYCODE_BUTTON_SELECT)
     internal fun flag(name: String) = prefs.getBoolean(name,false)
     internal fun num(name: String,default: Int) = prefs.getInt(name,default)
     override fun onActivityResult(code: Int,result: Int,data: Intent?) {
@@ -294,13 +356,13 @@ class MainActivity : Activity() {
         }
     }
     override fun onPause() {
-        visible = false; preview?.pause()
+        visible = false; if(arcade) cabinet.suspendMenu() else preview?.pause()
         if (active != null && !isFinishing) back()
         super.onPause()
     }
-    override fun onResume() { super.onResume(); visible = true }
+    override fun onResume() { super.onResume(); visible = true; if(arcade) cabinet.resumeMenu() }
     override fun onDestroy() {
-        generation++; worker.shutdownNow(); active?.release(); preview?.release(); wallet.stop(); qr?.dismiss(); paused?.dismiss()
+        if(arcade) cabinet.leave(); generation++; worker.shutdownNow(); active?.release(); preview?.release(); wallet.stop(); qr?.dismiss(); paused?.dismiss()
         super.onDestroy()
     }
 }

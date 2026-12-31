@@ -33,9 +33,10 @@ class NativeTest {
         }
         for (i in 0..500) {
             shadowOf(Looper.getMainLooper()).idle()
-            if (screen().any { it.text.startsWith("Goin") }) break
+            if (app.arcade) break
             Thread.sleep(10)
         }
+        check(app.arcade); app.home()
         tap("Goin"); tap("♡"); tap("Beginner"); tap("Explore"); tap("Next")
         check(screen().any { it.text.startsWith("Row 2") })
         tap("‹"); tap("Practice")

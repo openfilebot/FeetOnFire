@@ -4,7 +4,22 @@ Native Kotlin dance game for Android 13 or later. Uses the repository's public/d
 
 ## Play
 
-Open Goin' Under or import a StepMania ZIP or folder. Select a dance-single chart and try Arcade, Practice or Explore. Use the four touch controls, directional keys or a mapped pad. Check each direction in Pad check. Adjust timing and scroll options in Settings.
+Press Start or Enter at the title screen. Choose Arcade for a full song, Practice for sections, Explore for individual rows, or Free step for tempo tracking. Goin' Under is the only bundled song. Use Library to import a StepMania ZIP or folder or manage shared packs.
+
+| Menu input | Action |
+| --- | --- |
+| Up / Down | Browse songs. Hold to scroll faster, or drag the wheel on screen. |
+| Left / Right | Change chart difficulty or adjust options. |
+| Start, Enter or Down + Up | Confirm. Hold for 600 ms on the wheel for song options. |
+| Select, Escape or Left + Down | Go back. |
+| Left + Right | Cycle sort modes. |
+| Start during gameplay | Pause. Two-panel combinations count as jumps during gameplay. |
+
+Press both panels together, then release. Remap keys and two-panel shortcuts in Settings. If your controller cannot send opposing directions, use adjacent panels for Confirm. Enable Hide pad for a physical pad or Mute menus to silence previews.
+
+Follow the lane prompts during Pad check. To enter initials after a qualifying result, choose Save score, move between positions with Left/Right, change letters with Up/Down and confirm. Continue returns to the wheel. Library management and file pickers use standard Android screens.
+
+CabinetTest renders PNGs in app/build. The example wheel includes six extra test titles that are not installed in the game.
 
 Shared packs use the Arkiv haven.file.full index and the local foc-cache library. Disconnecting removes the wallet's unlocked copies. Live pairing requires wallet.projectId in app/local.properties. This debug build has no project ID. Local play works without an account.
 

@@ -1,5 +1,6 @@
 package feetonfire.app
 
+import android.app.AlertDialog
 import android.graphics.Color
 import android.text.InputFilter
 import android.view.*
@@ -7,7 +8,7 @@ import android.widget.*
 import feetonfire.dance.*
 import kotlin.math.*
 
-private fun id(t: Track,c: Chart) = t.id + ":" + c.name + ":" + c.meter
+internal fun id(t: Track,c: Chart) = t.id + ":" + c.name + ":" + c.meter
 internal fun MainActivity.review(t: Track,c: Chart,k: Int): Review {
     val key = id(t,c)+":"+k
     return Review(num("speed"+key,75),num("streak"+key,0),prefs.getLong("due"+key,0))
@@ -141,7 +142,7 @@ internal fun MainActivity.results(t: Track,c: Chart,run: Run,section: Int?,speed
 
 internal fun MainActivity.settings() {
     page("Settings").apply {
-        for (name in listOf("Reverse","No fail","Hide pad")) {
+        for (name in listOf("Reverse","No fail","Hide pad","Mute menus")) {
             addView(CheckBox(this@settings).apply {
                 text = name; isChecked = flag(name); setTextColor(Color.WHITE)
                 setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(name,on).apply() }
@@ -167,10 +168,22 @@ internal fun MainActivity.settings() {
         slider("Background",0,100,30,"%")
         slider("Volume",0,100,90,"%")
         line("KEYBOARD AND PAD",14,cyan)
-        for (i in 0..3) action(Run.directions[i]+"   /   "+KeyEvent.keyCodeToString(num("key"+i,defaults[i])).removePrefix("KEYCODE_")) {
-            rebind(i); note("Press the new key for "+Run.directions[i])
+        val names=Run.directions+listOf("Start","Back")
+        for (i in 0..5) action(names[i]+"   /   "+KeyEvent.keyCodeToString(num("key"+i,defaults[i])).removePrefix("KEYCODE_")) {
+            rebind(i); note("Press the new key for "+names[i])
         }
-        action("Restore default controls") { val edit = prefs.edit(); for (i in 0..3) edit.remove("key"+i); edit.apply(); settings() }
+        val shortcuts=listOf("Confirm","Cancel","Sort")
+        for(i in 0..2) action(shortcuts[i]+"  /  "+cabinet.chordName(i)) {
+            AlertDialog.Builder(this@settings).setTitle(shortcuts[i]+" shortcut")
+                .setItems(cabinet.pairs.map { cabinet.pairName(it) }.toTypedArray()) { _,j ->
+                    cabinet.changeChord(i,cabinet.pairs[j]); settings()
+                }.show()
+        }
+        action("Restore default controls") {
+            val edit=prefs.edit()
+            for(i in 0..5) edit.remove("key"+i).remove("chord"+i)
+            edit.apply(); settings()
+        }
         action("Privacy and credits") {
             page("About FeetOnFire",{ settings() }).line(listOf("privacy.txt","notices.txt","demo/CREDITS.md").joinToString("\n\n") {
                 assets.open(it).bufferedReader().use { r -> r.readText() }
